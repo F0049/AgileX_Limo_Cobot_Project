@@ -1,0 +1,60 @@
+#!/bin/bash
+
+source /opt/ros/noetic/setup.bash 2>/dev/null || source /opt/ros/melodic/setup.bash
+source ~/agilex_ws/devel/setup.bash
+
+# 1. Grant serial permissions for myCobot M5 (/dev/ttyACM0) and YDLIDAR (/dev/ydlidar)
+sudo chmod 666 /dev/ttyACM0 /dev/ydlidar /dev/ttyUSB* 2>/dev/null
+
+# Clean up all background processes cleanly on Ctrl+C
+trap "echo 'Shutting down all nodes...'; kill 0; exit" SIGINT SIGTERM EXIT
+
+echo "[1/8] Starting roscore..."
+roscore &
+sleep 3
+
+echo "[2/8] Starting LIMO base (pub_odom_tf:=false)..."
+roslaunch limo_bringup limo_start.launch pub_odom_tf:=false &
+sleep 4
+
+echo "[3/8] Starting YDLIDAR and laser_link -> laser_frame TF..."
+sudo chmod 666 /dev/ydlidar /dev/ttyUSB* 2>/dev/null
+roslaunch ydlidar_ros_driver lidar.launch &
+sleep 2
+rosrun tf static_transform_publisher 0 0 0 0 0 0 laser_link laser_frame 100 &
+sleep 1
+
+echo "[4/8] Loading combined LIMO + myCobot URDF and joint publishers..."
+roslaunch limo_cobot_moveit_config planning_context.launch load_robot_description:=true
+rosparam set /joint_state_publisher/source_list "[move_group/fake_controller_joint_states]"
+rosrun joint_state_publisher joint_state_publisher &
+rosrun robot_state_publisher robot_state_publisher &
+sleep 2
+
+echo "[5/8] Starting MoveIt move_group (moveit_controller_manager:=fake)..."
+roslaunch limo_cobot_moveit_config move_group.launch allow_trajectory_execution:=true moveit_controller_manager:=fake &
+sleep 4
+
+echo "[6/8] Starting Gmapping SLAM..."
+roslaunch limo_bringup limo_gmapping.launch &
+sleep 2
+
+echo "[7/8] Connecting physical myCobot 280 M5 (/dev/ttyACM0) and sync_plan..."
+sleep 2
+rosrun mycobot_280_moveit sync_plan.py &
+sleep 1
+
+echo "[8/8] Launching RViz..."
+if [ -f ~/limo_cobot_slam.rviz ]; then
+  rosrun rviz rviz -d ~/limo_cobot_slam.rviz &
+else
+  roslaunch limo_cobot_moveit_config moveit_rviz.launch &
+fi
+sleep 4
+
+echo "=========================================================="
+echo "ALL SYSTEMS RUNNING. Starting Keyboard Teleop below."
+echo "Drive: i (fwd), , (back), j (left), l (right), k (stop)"
+echo "Press Ctrl+C to shut down everything cleanly."
+echo "=========================================================="
+roslaunch limo_bringup limo_teletop_keyboard.launch
